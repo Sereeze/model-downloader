@@ -1,0 +1,380 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>开源模型自动下载与流量监控台 · xiandaob</title>
+  <link rel="stylesheet" href="./styles.css?v=20261220" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header & Global Guards -->
+    <header class="top-header">
+      <div class="brand-block">
+        <div class="brand-badge">MD</div>
+        <div>
+          <h1>开源模型自动下载与双轨流量监控台 <span class="badge badge-blue" style="vertical-align:middle;margin-left:6px">v1.0</span></h1>
+          <p class="subtitle">xiandaob / model_downloader · 全局 TUN 物理网卡直连隔离 · 三层完整性校验</p>
+        </div>
+      </div>
+      <div class="ws-pill" id="wsStatusPill">
+        <span class="dot"></span>
+        <span id="wsStatusText">正在连接实时遥测...</span>
+      </div>
+    </header>
+
+    <!-- 3 Telemetry Guard Cards -->
+    <section class="guard-grid">
+      <!-- Card 1: Physical NIC TUN Bypass Guard -->
+      <div class="guard-card" id="nicGuardCard">
+        <div class="card-head">
+          <span class="card-label">全局 TUN 物理直连卫士</span>
+          <button class="btn btn-xs btn-ghost" id="btnProbeEgress">实测直连出口</button>
+        </div>
+        <div class="nic-main" id="nicMainTitle">正在识别物理网卡...</div>
+        <div class="nic-sub" id="nicSubDesc">--</div>
+        <div class="egress-banner" id="egressBanner">尚未执行本次出口探针（下载前将自动执行 &lt;1KB 国内归属地核验）</div>
+      </div>
+
+      <!-- Card 2: Dual-Track Traffic Meter (Direct vs VPN) -->
+      <div class="guard-card">
+        <div class="card-head">
+          <span class="card-label">双轨流量账本（严控 VPN 流量）</span>
+          <span class="save-badge" id="vpnSavedBadge">直连省流率 100%</span>
+        </div>
+        <div class="traffic-split">
+          <div class="traffic-col direct">
+            <div class="t-title"><span class="dot-green"></span>国内四源直连流量</div>
+            <div class="t-val" id="directTotalVal">0.00 MB</div>
+            <div class="t-rate" id="directRateVal">实时 0.0 MB/s · 今日 0.0 MB</div>
+          </div>
+          <div class="traffic-col vpn">
+            <div class="t-title"><span class="dot-amber"></span>TUN VPN 代理流量</div>
+            <div class="t-val" id="vpnTotalVal">0.00 MB</div>
+            <div class="t-rate" id="vpnRateVal">实时 0.0 MB/s · 今日上限 5.0 GB</div>
+          </div>
+        </div>
+        <div class="progress-track thin" title="今日 VPN 流量熔断水位">
+          <div class="progress-fill amber" id="vpnLimitBar" style="width: 0%"></div>
+        </div>
+      </div>
+
+      <!-- Card 3: Laptop D:\ Staging Vault & External Drive Status -->
+      <div class="guard-card">
+        <div class="card-head">
+          <span class="card-label">本地暂存仓与外接盘空间</span>
+          <span class="drive-pill" id="extDrivePill">正在扫描磁盘...</span>
+        </div>
+        <div class="nic-main" id="stagingPathTitle">D:\新建文件夹</div>
+        <div class="nic-sub" id="stagingSpaceDesc">可用 -- GB / 保留安全水位 -- GB</div>
+        <div class="progress-track thin">
+          <div class="progress-fill blue" id="diskUsageBar" style="width: 0%"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Urgent Hard VPN Gate Banner (Hidden when no pending approval) -->
+    <section class="vpn-alert-strip hidden" id="vpnAlertStrip">
+      <div class="vpn-alert-left">
+        <span class="alert-icon">🛑</span>
+        <div>
+          <strong id="vpnAlertTitle">有任务触发 VPN 硬门控挂起（当前消耗 VPN 流量：0 字节）</strong>
+          <p id="vpnAlertDesc">国内四源均未能获取部分缺失分块，需由您知晓并决定是否放行差额流量。</p>
+        </div>
+      </div>
+      <button class="btn btn-amber" id="btnOpenVpnModal">查看明细并决定</button>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tab-bar">
+      <button class="tab-btn active" data-tab="tab-downloads">
+        实时下载监督 <span class="tab-count" id="activeTaskCount">0</span>
+      </button>
+      <button class="tab-btn" data-tab="tab-batch">
+        批量模糊导入建单
+      </button>
+      <button class="tab-btn" data-tab="tab-search">
+        单模模糊搜索与预览
+      </button>
+      <button class="tab-btn" data-tab="tab-vault">
+        本地暂存仓 &amp; 外接盘转存 <span class="tab-count" id="vaultModelCount">0</span>
+      </button>
+      <button class="tab-btn" data-tab="tab-settings">
+        主账暂存槽 &amp; 系统设置
+      </button>
+    </nav>
+
+    <!-- TAB 1: Active Downloads & Live Speed Chart -->
+    <main class="tab-panel active" id="tab-downloads">
+      <div class="panel-grid-top">
+        <div class="speed-chart-card">
+          <div class="chart-header">
+            <span>实时双轨吞吐速率曲线（近 60 秒）</span>
+            <div class="chart-legend">
+              <span><i class="dot-green"></i>国内直连 (MB/s)</span>
+              <span><i class="dot-amber"></i>TUN VPN (MB/s)</span>
+            </div>
+          </div>
+          <canvas id="speedCanvas" width="900" height="120"></canvas>
+        </div>
+        <div class="quick-add-card">
+          <div class="card-head">
+            <h3>已知精确仓库快速入队 / 批量模糊导入</h3>
+            <button class="btn btn-xs btn-amber" id="btnJumpBatchTab">批量导入一系列模糊名 →</button>
+          </div>
+          <p class="muted">单模直接粘贴 <code>Org/Model</code>；若有一批模糊模型名、表格列或 <code>.txt/.csv</code> 清单，点右上角一键批量建单开下。</p>
+          <div class="quick-form">
+            <input type="text" id="quickRepoInput" placeholder="例如：Qwen/Qwen2.5-0.5B 或 CSHaitao/LegalOne-8B" />
+            <div class="quick-row">
+              <input type="text" id="quickRevInput" value="main" placeholder="分支 (main)" style="width:110px" />
+              <select id="quickPrefProvider" style="flex:1;min-width:140px" title="选择从哪个源下载">
+                <option value="auto">国内四源自动择优</option>
+                <option value="modelscope">从 ModelScope 魔搭下</option>
+                <option value="hf-mirror">从 HF-Mirror 镜像下</option>
+                <option value="gitee-ai">从 Gitee AI 模力方舟下</option>
+                <option value="modelers">从 魔乐社区 Modelers 下</option>
+              </select>
+              <button class="btn btn-primary" id="btnQuickInspect">预览清单</button>
+              <button class="btn btn-success" id="btnQuickEnqueue">一键全量下载</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-head">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+          <h2>下载任务队列与实时进度</h2>
+          <div class="task-actions" id="queueFilterBar">
+            <button class="btn btn-xs btn-primary q-filter-btn active" data-qview="active">活跃与未归档 <span id="qCountActive">0</span></button>
+            <button class="btn btn-xs btn-ghost q-filter-btn" data-qview="archived">已归档历史记录 <span id="qCountArchived">0</span></button>
+          </div>
+        </div>
+        <div class="task-actions">
+          <button class="btn btn-xs btn-ghost" id="btnArchiveFinished">一键收纳归档已完成/已取消记录</button>
+        </div>
+      </div>
+      <div id="tasksContainer" class="tasks-list">
+        <div class="empty-state">当前暂无下载任务，可在上方快速输入或前往「模糊搜索与智能选型」添加模型。</div>
+      </div>
+    </main>
+
+    <!-- TAB 1.5: Batch Fuzzy Import & Auto Download Checklist -->
+    <main class="tab-panel" id="tab-batch">
+      <div class="search-box-card">
+        <div class="card-head">
+          <div>
+            <h2>批量导入模糊模型名 · 自动建单下载</h2>
+            <p class="muted">支持每行一个、逗号/分号分隔、直接从 Excel / Markdown 表格整列粘贴、或导入 <code>.txt / .csv / .md</code> 文件。系统将通过物理网卡直连国内四源并发匹配最优仓库，自动跳过本地与总账已有模型，并立即排入多任务并行队列开始全量下载。</p>
+          </div>
+          <div class="task-actions">
+            <label class="btn btn-xs btn-ghost" style="cursor:pointer">
+              从文件导入 (.txt/.csv/.md)
+              <input type="file" id="batchFileInput" accept=".txt,.csv,.tsv,.md" style="display:none" />
+            </label>
+            <button class="btn btn-xs btn-ghost" id="btnBatchClear">清空输入</button>
+          </div>
+        </div>
+
+        <textarea id="batchRawTextarea" rows="7" placeholder="示例（支持任意混排粘贴）：&#10;Qwen2.5-0.5B&#10;千问 2.5 math 7b instruct&#10;LegalOne-8B, HuatuoGPT-o1-7B&#10;https://huggingface.co/OpenDFM/ChemDFM-v2.0-14B&#10;BioMistral-7B"></textarea>
+
+        <div class="batch-action-bar">
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <select id="batchPrefProvider" style="width:auto">
+              <option value="auto">国内四源自动择优 (推荐)</option>
+              <option value="modelscope">优先 ModelScope 魔搭</option>
+              <option value="hf-mirror">优先 HF-Mirror 镜像</option>
+              <option value="gitee-ai">优先 Gitee AI 模力方舟</option>
+              <option value="modelers">优先 魔乐社区 Modelers</option>
+            </select>
+            <span class="muted" id="batchLineCounter">待解析：0 条</span>
+          </div>
+          <div class="task-actions">
+            <button class="btn btn-primary" id="btnBatchPreview">先生成批量下载清单（可核对/切换备选）</button>
+            <button class="btn btn-success" id="btnBatchAutoStart">一键自动解析并立即开始下载</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="batchChecklistContainer" style="margin-top:16px"></div>
+    </main>
+
+    <!-- TAB 2: Deterministic Fuzzy Search & File Pruning Inspector -->
+    <main class="tab-panel" id="tab-search">
+      <div class="search-box-card">
+        <h2>纯程序多源模糊搜索（零大模型幻觉 · 零 VPN 流量）</h2>
+        <p class="muted">并发检索 ModelScope（魔搭）、HF-Mirror、Gitee AI（模力方舟）、魔乐社区（Modelers）及本地库存，支持中英别名（如“千问 2.5 7b”、“华佗 o1”、“legalone”）。</p>
+        <div class="search-bar-row">
+          <input type="text" id="fuzzySearchInput" placeholder="输入模型名称、简称、领域或参数规模（如：qwen2.5 math 7b）..." />
+          <button class="btn btn-primary" id="btnFuzzySearch">并发搜索国内四源</button>
+        </div>
+        <div id="searchSourceStats" class="source-stats-row"></div>
+      </div>
+
+      <div class="search-split">
+        <div id="searchResultsList" class="search-results">
+          <div class="empty-state">输入关键词后点击搜索，结果将按字符相似度、参数档位匹配度与多源可用性自动重排。</div>
+        </div>
+
+        <!-- Repo Inspector Drawer -->
+        <aside class="inspector-panel" id="repoInspectorPanel">
+          <div class="empty-state">点击任意候选模型的「透视文件与去重」可在此预览精确体积、自动剔除重复 .bin/.gguf 副本并选定分片。</div>
+        </aside>
+      </div>
+    </main>
+
+    <!-- TAB 3: Local Staging Vault (D:\新建文件夹) & External Hard Drive Offload -->
+    <main class="tab-panel" id="tab-vault">
+      <div class="offload-control-card">
+        <div class="offload-header">
+          <div>
+            <h2>外接移动硬盘识别与一键安全转存</h2>
+            <p class="muted">先下载到本机 <code>D:\新建文件夹</code>，插上外接硬盘后支持断点续拷；「迁移释放空间」模式强制要求<strong>外接盘二次 SHA-256 全量核验 100% 通过后</strong>才会清理本地目录。</p>
+          </div>
+          <button class="btn btn-ghost" id="btnRefreshDrives">刷新挂载磁盘</button>
+        </div>
+
+        <div class="drive-selector-row">
+          <div class="form-group">
+            <label>选择目标外接盘 / 扩展卷（自动绑定硬件卷序列号）</label>
+            <select id="targetDriveSelect"></select>
+          </div>
+          <div class="form-group flex-grow">
+            <label>外接盘目标存放根目录</label>
+            <input type="text" id="targetOffloadDir" placeholder="例如：G:\OpenSourceModels" />
+          </div>
+          <div class="form-group">
+            <label>转存策略</label>
+            <select id="offloadModeSelect">
+              <option value="MOVE">迁移归档（目标盘校验通过后释放笔记本 D 盘空间）</option>
+              <option value="COPY">备份拷贝（外接盘与本地 D 盘保留双副本）</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="offloadJobsList" class="offload-jobs"></div>
+      </div>
+
+      <div class="section-head">
+        <h2>已通过三层校验的模型资产库</h2>
+        <span class="muted">含本地暂存仓与已归档至外接硬盘的模型记录</span>
+      </div>
+      <div id="vaultModelsList" class="tasks-list"></div>
+    </main>
+
+    <!-- TAB 4: Master Ledger Staging Hook & System Settings -->
+    <main class="tab-panel" id="tab-settings">
+      <div class="settings-grid">
+        <div class="settings-card">
+          <h2>网络隔离、磁盘水位与鉴权设置</h2>
+          <div class="form-stack">
+            <div class="form-group">
+              <label>本地模型默认暂存根目录</label>
+              <input type="text" id="setStagingDir" />
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label>本地盘安全保留水位 (GB)</label>
+                <input type="number" id="setReserveGb" min="1" step="1" />
+              </div>
+              <div class="form-group">
+                <label>每日全局 VPN 流量硬熔断上限 (MB)</label>
+                <input type="number" id="setVpnDailyMb" min="0" step="100" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label>同时并行下载模型任务数 (1~5)</label>
+                <input type="number" id="setMaxParallelTasks" min="1" max="5" value="2" />
+              </div>
+              <div class="form-group">
+                <label>询问 VPN 前国内源自动重连大轮数</label>
+                <input type="number" id="setDomRetryRounds" min="1" max="12" value="5" />
+              </div>
+            </div>
+            <div class="form-row-2">
+              <div class="form-group">
+                <label>一键下载默认文件策略</label>
+                <select id="setDefaultFilePolicy">
+                  <option value="all">100% 全量下载仓库所有文件 (免核查·推荐)</option>
+                  <option value="dedup_weights">仅自动跳过同目录双份旧格式整模权重</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>国内源单文件并发分块数 (推荐 8~12)</label>
+                <input type="number" id="setDirectConc" min="1" max="16" />
+              </div>
+            </div>
+            <div class="form-group">
+              <label>国内直连绑定物理网卡（绕过全局 TUN）</label>
+              <select id="setNicSelect"></select>
+            </div>
+            <div class="form-group">
+              <label>Hugging Face Access Token（可选，用于通过国内 hf-mirror 免梯直连下载 Llama/Gemma 等 Gated 模型）</label>
+              <input type="password" id="setHfToken" placeholder="hf_xxxxxxxxxxxxxxxxx（留空则保持不变）" />
+              <small class="muted" id="hfTokenStatusHint"></small>
+            </div>
+            <label class="checkbox-line">
+              <input type="checkbox" id="setEnforceGuard" checked />
+              <span>开启下载前 &lt;1KB 国内直连出口归属地自检熔断保护（推荐开启，严防 TUN 驱动劫持偷跑流量）</span>
+            </label>
+            <label class="checkbox-line">
+              <input type="checkbox" id="setAutoArchive" />
+              <span>模型下载校验完成后自动收纳进「已归档历史记录」（保持活跃队列清爽）</span>
+            </label>
+            <button class="btn btn-primary" id="btnSaveSettings">保存系统设置</button>
+          </div>
+        </div>
+
+        <div class="settings-card">
+          <div class="card-head">
+            <h2>主账预留扩展槽 &amp; 磁盘账实盘点</h2>
+            <div class="task-actions">
+              <button class="btn btn-xs btn-primary" id="btnReconcileDisk">一键账实盘点</button>
+              <button class="btn btn-xs btn-ghost" id="btnRefreshLedger">刷新台账快照</button>
+            </div>
+          </div>
+          <p class="muted">当前采用解耦插件 <code>LocalSnapshotLedgerAdapter</code>，每次校验完成或转存外接盘均自动沉淀完整提交号、聚合 SHA-256、<code>config.json</code> 结构特征及双轨流量记录，后续可无缝桥接至您的正式主账。</p>
+          <div class="snapshot-paths" id="ledgerPathsBox"></div>
+          <div id="ledgerRecordsTableWrap" class="ledger-table-wrap"></div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Hard VPN Gate Decision Modal -->
+  <div class="modal-backdrop hidden" id="vpnModalBackdrop">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3>🛑 VPN 流量硬门控审批单（未经您的允许绝不动用 1 字节梯子流量）</h3>
+        <button class="btn-close" id="btnCloseVpnModal">×</button>
+      </div>
+      <div class="modal-body" id="vpnModalBody"></div>
+    </div>
+  </div>
+
+  <!-- Task Shard & Event Detail Modal -->
+  <div class="modal-backdrop hidden" id="taskDetailBackdrop">
+    <div class="modal-dialog wide">
+      <div class="modal-header">
+        <h3 id="taskDetailTitle">任务分片与校验明细</h3>
+        <button class="btn-close" id="btnCloseTaskDetail">×</button>
+      </div>
+      <div class="modal-body" id="taskDetailBody"></div>
+    </div>
+  </div>
+
+  <!-- Duplicate Pre-Check Confirmation Modal -->
+  <div class="modal-backdrop hidden" id="dupModalBackdrop">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3>⚠️ 检测到该模型已有下载或总账记录</h3>
+        <button class="btn-close" id="btnCloseDupModal">×</button>
+      </div>
+      <div class="modal-body" id="dupModalBody"></div>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toastStack"></div>
+  <script src="./app.js?v=20261220"></script>
+</body>
+</html>
